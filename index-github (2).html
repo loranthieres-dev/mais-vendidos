@@ -1,0 +1,101 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mais vendidos automotivos</title>
+<style>
+:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;max-width:960px;margin:auto;padding:16px}
+input,select,button{font:inherit;padding:8px;margin:4px 0}input{width:100%;box-sizing:border-box}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #8884;padding:6px;text-align:left}
+#msg{white-space:pre-wrap;font-weight:600}.rolar{overflow-x:auto}
+</style></head><body>
+<h1>Mais vendidos automotivos</h1>
+<h2>1. Conexão</h2>
+<input id="app" placeholder="App ID">
+<input id="segredo" type="password" placeholder="Secret Key">
+<input id="uri" placeholder="Redirect URI (igual à cadastrada no app)">
+<button id="autorizar">Autorizar no Mercado Livre</button>
+<input id="code" placeholder="Cole o endereço para onde você foi redirecionado (ou só o code)">
+<button id="conectar">Conectar</button>
+<h2>2. Produtos</h2>
+<select id="cat"><option value="MLB5672">Acessórios para Veículos (geral)</option></select>
+<button id="buscar">Buscar mais vendidos</button>
+<p id="msg"></p>
+<div class="rolar"><table><thead><tr><th></th><th>#</th><th>Produto</th><th>Preço</th><th>Link de afiliado</th></tr></thead><tbody id="lista"></tbody></table></div>
+<button id="fav">Adicionar marcados aos favoritos</button>
+<button id="csv">Baixar CSV</button>
+<script>
+const $=id=>document.getElementById(id);let token="",itens=[];
+const msg=t=>$("msg").textContent=t;
+async function api(caminho,opc={}){
+  const r=await fetch("/api/"+caminho,{...opc,headers:{...(token&&{Authorization:"Bearer "+token}),...opc.headers}});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw Error(r.status+" "+(d.message||d.error||"erro"));
+  return d;
+}
+const tentar=f=>async()=>{try{await f()}catch(e){msg("Erro: "+e.message)}};
+$("autorizar").onclick=()=>window.open("https://auth.mercadolivre.com.br/authorization?"+new URLSearchParams({response_type:"code",client_id:$("app").value.trim(),redirect_uri:$("uri").value.trim()}));
+$("conectar").onclick=tentar(async()=>{
+  let code=$("code").value.trim();
+  if(code.startsWith("http"))code=new URL(code).searchParams.get("code");
+  const d=await api("oauth/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({grant_type:"authorization_code",client_id:$("app").value.trim(),client_secret:$("segredo").value.trim(),code,redirect_uri:$("uri").value.trim()})});
+  token=d.access_token;
+  msg("Conectado.");
+  const c=await api("categories/MLB5672");
+  for(const s of c.children_categories||[])$("cat").add(new Option(s.name,s.id));
+});
+async function detalhar(h){
+  const x={pos:h.position,id:h.id,nome:h.id,preco:"",item:"",url:""};
+  try{
+    if(h.type==="ITEM"){
+      x.item=h.id;
+      const i=await api("items/"+h.id);
+      Object.assign(x,{nome:i.title,preco:i.price,url:i.permalink});
+    }else if(h.type==="PRODUCT"){
+      const p=await api("products/"+h.id);
+      x.nome=p.name;x.url=p.permalink||"https://www.mercadolivre.com.br/p/"+h.id;
+      const o=(await api("products/"+h.id+"/items")).results?.[0];
+      if(o){x.item=o.item_id;x.preco=o.price}
+    }
+  }catch(e){x.nome+=" (detalhes indisponíveis: "+e.message+")"}
+  return x;
+}
+$("buscar").onclick=tentar(async()=>{
+  if(!token)throw Error("conecte primeiro");
+  msg("Buscando…");
+  const d=await api("highlights/MLB/category/"+$("cat").value);
+  itens=await Promise.all(d.content.map(detalhar));
+  $("lista").replaceChildren(...itens.map(x=>{
+    const tr=document.createElement("tr");
+    const cel=el=>{const td=document.createElement("td");td.append(el);tr.append(td)};
+    x.marca=Object.assign(document.createElement("input"),{type:"checkbox",disabled:!x.item,style:"width:auto"});
+    cel(x.marca);cel(String(x.pos));
+    cel(x.url?Object.assign(document.createElement("a"),{href:x.url,target:"_blank",textContent:x.nome}):x.nome);
+    cel(x.preco?"R$ "+Number(x.preco).toFixed(2).replace(".",","):"-");
+    x.campo=Object.assign(document.createElement("input"),{placeholder:"cole aqui"});
+    cel(x.campo);return tr;
+  }));
+  msg(itens.length+" produtos.");
+});
+$("fav").onclick=tentar(async()=>{
+  let ok=0;const erros=[];
+  for(const x of itens.filter(i=>i.marca.checked)){
+    try{await api("users/me/bookmarks",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({item_id:x.item})});ok++}
+    catch(e){erros.push(x.nome+": "+e.message)}
+  }
+  msg(ok+" adicionados aos favoritos.\n"+erros.join("\n"));
+});
+$("csv").onclick=()=>{
+  const q=v=>'"'+String(v).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+  const linhas=[["posição","produto","preço","link","link afiliado"],...itens.map(x=>[x.pos,x.nome,String(x.preco).replace(".",","),x.url,x.campo.value])];
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["\ufeff"+linhas.map(l=>l.map(q).join(";")).join("\n")],{type:"text/csv"}));
+  a.download="mais-vendidos.csv";a.click();
+};
+const recebido=new URLSearchParams(location.search).get("code");
+if(recebido)$("code").value=recebido;
+if(!["localhost","127.0.0.1"].includes(location.hostname)){
+  document.querySelectorAll("input,select,button").forEach(e=>e.disabled=e.id!=="code");
+  $("code").readOnly=true;
+  msg(recebido?"Copie o código acima e cole na aplicação no seu computador.":"Página de demonstração: as funções só rodam na aplicação local.");
+  $("lista").innerHTML=[["Suporte veicular para celular","39,90"],["Aspirador portátil automotivo","89,90"],["Kit de limpeza automotiva","59,90"]].map((x,i)=>`<tr><td><input type="checkbox" style="width:auto" checked disabled></td><td>${i+1}</td><td>${x[0]} (exemplo)</td><td>R$ ${x[1]}</td><td>-</td></tr>`).join("");
+  if(!recebido)msg("Demonstração com dados fictícios. A consulta real é feita na aplicação local.");
+}
+</script></body></html>
